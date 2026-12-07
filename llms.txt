@@ -1,0 +1,9 @@
+# /Dr Madiha Aftab/
+
+Canonical Origin: https://haseeb-demo.github.io/dr-madiha-aftab
+
+## LLM Resources
+
+- [Full Content](https://haseeb-demo.github.io/dr-madiha-aftab/llms-full.txt): Complete page content in markdown format.
+- [sitemap.xml](https://haseeb-demo.github.io/dr-madiha-aftab/sitemap.xml): XML sitemap for search engines and crawlers.
+- [robots.txt](https://haseeb-demo.github.io/dr-madiha-aftab/robots.txt): Crawler rules and permissions.
