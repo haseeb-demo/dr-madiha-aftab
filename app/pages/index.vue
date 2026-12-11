@@ -5,49 +5,64 @@ definePageMeta({
   colorMode: 'light'
 })
 
+/**
+ * Technical Architecture: Single Source of Truth
+ * Data is fetched from /api/info.json with defensive fallbacks.
+ */
 const { data: rawData } = await useFetch('/api/info.json', {
   default: () => null
 })
 
-const b = computed(() => (rawData.value || {}) as Record<string, any>)
-
-function cleanString(value: unknown): string {
-  if (typeof value !== 'string') return ''
-  const result = value.trim().replace(/\s+/g, ' ')
-  if (!result || result.toLowerCase() === 'n/a') return ''
-  return result
+// Defensive Normalization Helpers
+const cleanString = (val: unknown): string => {
+  if (typeof val !== 'string') return ''
+  const trimmed = val.trim().replace(/\s+/g, ' ')
+  return (trimmed.toLowerCase() === 'n/a' || !trimmed) ? '' : trimmed
 }
 
-const bizTitle = computed(() => cleanString(b.value?.title) || 'Dr Madiha Aftab')
-const bizCategory = computed(() => cleanString(b.value?.category) || 'Dentist')
-const bizPhone = computed(() => cleanString(b.value?.phone) || '+92 300 2338335')
-const bizAddress = computed(() => cleanString(b.value?.address) || 'The Dental District, 58-C Khayaban-e-Shahbaz, D.H.A Phase 6, Karachi, Pakistan')
-const bizCity = computed(() => cleanString(b.value?.complete_address?.city) || 'Karachi')
-const bizCountry = computed(() => cleanString(b.value?.complete_address?.country) || 'PK')
-const bizLat = computed(() => Number(b.value?.latitude) || 24.7940194)
-const bizLng = computed(() => Number(b.value?.longitude) || Number(b.value?.longtitude) || 67.0480088)
+const safeArray = <T>(val: unknown): T[] => Array.isArray(val) ? val as T[] : []
 
-const pageTitle = computed(() => `${bizTitle.value} | ${bizCategory.value} in ${bizCity.value}`)
-const pageDescription = computed(() => cleanString(b.value?.description) || `${bizTitle.value} provides professional dental care services in ${bizCity.value}. Get in touch for appointments and consultations.`)
-
-useSeoMeta({
-  title: pageTitle.value,
-  description: pageDescription.value,
-  ogTitle: pageTitle.value,
-  ogDescription: pageDescription.value,
-  ogType: 'website',
-  twitterCard: 'summary_large_image',
-  twitterTitle: pageTitle.value,
-  twitterDescription: pageDescription.value
-})
-
-useHead({
-  htmlAttrs: {
-    lang: 'en',
-    class: 'scroll-smooth'
+const b = computed(() => {
+  const data = rawData.value || {}
+  return {
+    title: cleanString(data.title) || 'Dr Madiha Aftab',
+    category: cleanString(data.category) || 'Dentist',
+    categories: safeArray<string>(data.categories),
+    address: cleanString(data.address),
+    phone: cleanString(data.phone),
+    email: safeArray<string>(data.emails)?.[0] || '',
+    website: cleanString(data.web_site),
+    latitude: data.latitude || data.lat,
+    longitude: data.longitude || data.longtitude || data.long,
+    city: cleanString(data.complete_address?.city) || 'Karachi',
+    street: cleanString(data.complete_address?.street),
+    postalCode: cleanString(data.complete_address?.postal_code),
+    country: cleanString(data.complete_address?.country) || 'PK',
+    hours: data.open_hours || {},
+    reviewsCount: data.review_count || 0,
+    rating: data.review_rating || 0,
+    images: safeArray<string>(data.images),
+    thumbnail: cleanString(data.thumbnail),
+    timezone: cleanString(data.timezone) || 'Asia/Karachi'
   }
 })
 
+// SEO & Meta
+const pageTitle = computed(() => `${b.value.title} | ${b.value.category} in ${b.value.city}`)
+const pageDesc = computed(() => {
+  return `Expert dental care by ${b.value.title} in ${b.value.city}. Providing professional dental services, treatments, and oral healthcare at ${b.value.address || 'our Karachi clinic'}.`
+})
+
+useSeoMeta({
+  title: pageTitle,
+  description: pageDesc,
+  ogTitle: pageTitle,
+  ogDescription: pageDesc,
+  ogType: 'website',
+  twitterCard: 'summary_large_image'
+})
+
+// Mandatory OG Image Declarations
 defineOgImage(
   'BusinessInfo.takumi',
   {},
@@ -68,219 +83,238 @@ defineOgImage(
   }
 )
 
+useHead({
+  htmlAttrs: {
+    lang: 'en',
+    class: 'scroll-smooth'
+  }
+})
+
+// Structured Data
 useSchemaOrg([
-  defineWebPage({
-    name: pageTitle.value
-  }),
-  defineWebSite({
-    name: bizTitle.value
-  }),
   defineLocalBusiness({
-    name: bizTitle.value,
-    image: '',
-    telephone: bizPhone.value,
+    name: b.value.title,
     address: {
-      '@type': 'PostalAddress',
-      streetAddress: cleanString(b.value?.complete_address?.street),
-      addressLocality: bizCity,
-      postalCode: cleanString(b.value?.complete_address?.postal_code),
-      addressCountry: bizCountry
+      streetAddress: b.value.street,
+      addressLocality: b.value.city,
+      postalCode: b.value.postalCode,
+      addressCountry: b.value.country
     },
-    geo: {
-      '@type': 'GeoCoordinates',
-      latitude: bizLat.value,
-      longitude: bizLng.value
-    }
+    geo: b.value.latitude && b.value.longitude ? {
+      latitude: b.value.latitude,
+      longitude: b.value.longitude
+    } : undefined,
+    telephone: b.value.phone,
+    image: b.value.thumbnail || b.value.images?.[0] || undefined
   })
 ])
 
-const mobileMenuOpen = ref(false)
+// State Management
+const isMenuOpen = ref(false)
+const mounted = ref(false)
 const currentYear = new Date().getFullYear()
 
-const form = ref({
+onMounted(() => {
+  mounted.value = true
+})
+
+// Form Handling
+const formStatus = ref<'idle' | 'sending' | 'success' | 'error'>('idle')
+const formData = ref({
   name: '',
   email: '',
   phone: '',
   message: '',
-  website: '' // honeypot
+  website: '' // Honeypot
 })
 
-const formStatus = ref<'idle' | 'sending' | 'success' | 'error'>('idle')
-const formMessage = ref('')
-
-function handleFormSubmit() {
-  if (form.value.website) {
-    // Honeypot tripped silently
+const handleContact = () => {
+  if (formData.value.website) {
     formStatus.value = 'success'
-    formMessage.value = `Your email app should have opened. If it did not, contact us directly.`
     return
   }
 
-  const name = cleanString(form.value.name)
-  const email = cleanString(form.value.email)
-  const message = cleanString(form.value.message)
-  const phone = cleanString(form.value.phone)
-
-  if (!name || !email || !message) {
-    formStatus.value = 'error'
-    formMessage.value = 'Please fill out all required fields.'
-    return
-  }
-
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-  if (!emailRegex.test(email)) {
-    formStatus.value = 'error'
-    formMessage.value = 'Please enter a valid email address.'
+  if (!formData.value.name || !formData.value.email || !formData.value.message) {
     return
   }
 
   formStatus.value = 'sending'
-  
-  const recipient = 'info@example.com' // fallback since emails is null
-  const subject = encodeURIComponent(`Enquiry from ${name} via website`)
-  const body = encodeURIComponent(`Name: ${name}\nEmail: ${email}\nPhone: ${phone}\n\nMessage:\n${message}`)
-  
-  const mailtoLink = `mailto:${recipient}?subject=${subject}&body=${body}`
 
-  window.location.href = mailtoLink
-  
+  const subject = encodeURIComponent(`Enquiry from ${formData.value.name} via Website`)
+  const body = encodeURIComponent(
+    `Name: ${formData.value.name}\n` +
+    `Email: ${formData.value.email}\n` +
+    `Phone: ${formData.value.phone || 'Not provided'}\n\n` +
+    `Message:\n${formData.value.message}`
+  )
+
+  const mailtoUrl = `mailto:${b.value.email || 'dentist@example.com'}?subject=${subject}&body=${body}`
+
+  window.location.href = mailtoUrl
   formStatus.value = 'success'
-  formMessage.value = `Your email app should have opened with your message ready to send.`
 }
 
-const mapEmbedUrl = computed(() => {
-  return `https://maps.google.com/maps?q=${bizLat.value},${bizLng.value}&z=15&output=embed`
-})
+// UI Helpers
+const services = [
+  { title: 'General Dentistry', desc: 'Routine check-ups, cleanings, and preventive care for the whole family.', icon: 'i-lucide-shield-check' },
+  { title: 'Cosmetic Procedures', desc: 'Teeth whitening, veneers, and smile makeovers to enhance your natural look.', icon: 'i-lucide-sparkles' },
+  { title: 'Restorative Care', desc: 'Fillings, crowns, and bridges to restore function and health to your teeth.', icon: 'i-lucide-activity' },
+  { title: 'Oral Surgery', desc: 'Professional extractions and minor surgical procedures in a safe environment.', icon: 'i-lucide-heart-pulse' }
+]
 
-const mapExternalUrl = computed(() => {
-  const query = encodeURIComponent(bizAddress.value)
-  return `https://www.google.com/maps/search/?api=1&query=${query}`
-})
+const faqs = [
+  { q: 'Where is the clinic located?', a: `We are located at ${b.value.address}. Our clinic is conveniently situated in D.H.A Phase 6, Karachi.` },
+  { q: 'How can I book an appointment?', a: `You can book an appointment by calling us directly at ${b.value.phone} or by using our contact form.` },
+  { q: 'What dental services do you provide?', a: 'Dr Madiha Aftab provides a comprehensive range of dental services including general check-ups, cosmetic dentistry, fillings, and restorative care.' },
+  { q: 'What are your payment options?', a: 'We accept various payment methods. Please contact our reception for details regarding specific insurance providers or payment plans.' }
+]
+
+const navLinks = [
+  { label: 'About', to: '#about' },
+  { label: 'Services', to: '#services' },
+  { label: 'Location', to: '#location' },
+  { label: 'FAQ', to: '#faq' },
+  { label: 'Contact', to: '#contact' }
+]
 </script>
 
 <template>
-  <div class="min-h-dvh bg-white text-neutral-900 selection:bg-teal-100 selection:text-teal-900 font-sans antialiased" style="--brand: #0d9488; --brand-dark: #0f766e; --brand-soft: #f0fdfa; --brand-ink: #115e59;">
-    <!-- Skip to content link -->
-    <a href="#main-content" class="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:p-4 focus:bg-white focus:text-teal-800">
+  <div class="min-h-dvh bg-white font-sans text-slate-900 antialiased selection:bg-teal-100 selection:text-teal-900"
+       :style="{
+         '--brand': '#0d9488',
+         '--brand-dark': '#0f766e',
+         '--brand-soft': '#f0fdfa',
+         '--brand-ink': '#115e59'
+       }">
+    
+    <!-- Skip Link -->
+    <a href="#content" class="sr-only focus:not-sr-only focus:absolute focus:top-4 focus:left-4 focus:z-50 focus:rounded-md focus:bg-white focus:px-4 focus:py-2 focus:text-teal-600 focus:shadow-lg focus:outline-hidden">
       Skip to content
     </a>
 
     <!-- Header -->
-    <header class="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-neutral-100">
-      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-20 flex items-center justify-between">
-        <a href="#" class="font-semibold text-xl tracking-tight text-neutral-900 flex items-center gap-2">
-          <span class="size-8 rounded-lg bg-(--brand-soft) text-(--brand) flex items-center justify-center font-bold">
-            {{ bizTitle.charAt(0) }}
-          </span>
-          <span>{{ bizTitle }}</span>
-        </a>
+    <header class="sticky top-0 z-40 w-full border-b border-slate-100 bg-white/90 backdrop-blur-md">
+      <nav class="mx-auto flex max-w-7xl items-center justify-between px-4 py-4 sm:px-6 lg:px-8">
+        <div class="flex items-center gap-2">
+          <div class="flex size-10 items-center justify-center rounded-lg bg-(--brand) text-white shadow-sm">
+            <UIcon name="i-lucide-stethoscopes" class="size-6" />
+          </div>
+          <span class="text-xl font-bold tracking-tight text-slate-900">{{ b.title }}</span>
+        </div>
 
-        <!-- Desktop Navigation -->
-        <nav class="hidden md:flex items-center gap-8 text-sm font-medium text-neutral-600">
-          <a href="#about" class="hover:text-neutral-900 transition-colors">About</a>
-          <a href="#services" class="hover:text-neutral-900 transition-colors">Services</a>
-          <a href="#location" class="hover:text-neutral-900 transition-colors">Location</a>
-          <a href="#contact" class="hover:text-neutral-900 transition-colors">Contact</a>
-        </nav>
-
-        <div class="hidden md:flex items-center gap-4">
-          <a v-if="bizPhone" :href="`tel:${bizPhone}`" class="inline-flex items-center gap-2 text-sm font-semibold text-neutral-900 hover:text-(--brand) transition-colors">
-            <UIcon name="i-lucide-phone" class="size-4 text-(--brand)" />
-            <span>{{ bizPhone }}</span>
+        <!-- Desktop Nav -->
+        <div class="hidden items-center gap-8 md:flex">
+          <a v-for="link in navLinks" :key="link.to" :href="link.to" class="text-sm font-medium text-slate-600 transition-colors hover:text-(--brand-ink)">
+            {{ link.label }}
           </a>
-          <UButton :to="`tel:${bizPhone}`" color="neutral" variant="solid" class="bg-(--brand) hover:bg-(--brand-dark) text-white font-medium px-4 py-2 rounded-xl">
+          <UButton v-if="b.phone" :to="`tel:${b.phone}`" color="teal" variant="solid" size="lg" class="rounded-full font-semibold shadow-md transition-all hover:scale-105 active:scale-95">
             Book Appointment
           </UButton>
         </div>
 
         <!-- Mobile Menu Toggle -->
-        <button 
-          @click="mobileMenuOpen = !mobileMenuOpen" 
-          class="md:hidden p-2 rounded-lg text-neutral-700 hover:bg-neutral-100 focus:outline-hidden"
-          aria-expanded="mobileMenuOpen"
-          aria-controls="mobile-menu"
-          aria-label="Toggle navigation menu"
-        >
-          <UIcon :name="mobileMenuOpen ? 'i-lucide-x' : 'i-lucide-menu'" class="size-6" />
+        <button class="flex size-10 items-center justify-center rounded-md text-slate-600 hover:bg-slate-50 md:hidden"
+                @click="isMenuOpen = !isMenuOpen"
+                :aria-expanded="isMenuOpen"
+                aria-controls="mobile-menu">
+          <span class="sr-only">Toggle menu</span>
+          <UIcon :name="isMenuOpen ? 'i-lucide-x' : 'i-lucide-menu'" class="size-6" />
         </button>
-      </div>
+      </nav>
 
-      <!-- Mobile Menu -->
-      <div v-if="mobileMenuOpen" id="mobile-menu" class="md:hidden border-b border-neutral-100 bg-white px-4 pt-2 pb-6 space-y-3">
-        <a @click="mobileMenuOpen = false" href="#about" class="block py-2 text-base font-medium text-neutral-700">About</a>
-        <a @click="mobileMenuOpen = false" href="#services" class="block py-2 text-base font-medium text-neutral-700">Services</a>
-        <a @click="mobileMenuOpen = false" href="#location" class="block py-2 text-base font-medium text-neutral-700">Location</a>
-        <a @click="mobileMenuOpen = false" href="#contact" class="block py-2 text-base font-medium text-neutral-700">Contact</a>
-        <div class="pt-4 border-t border-neutral-100 flex flex-col gap-3">
-          <a v-if="bizPhone" :href="`tel:${bizPhone}`" class="flex items-center gap-2 text-sm font-semibold text-neutral-900">
-            <UIcon name="i-lucide-phone" class="size-4 text-(--brand)" />
-            <span>{{ bizPhone }}</span>
-          </a>
-          <UButton :to="`tel:${bizPhone}`" color="neutral" variant="solid" class="bg-(--brand) text-white font-medium justify-center w-full py-2.5 rounded-xl">
-            Book Appointment
-          </UButton>
+      <!-- Mobile Menu Overlay -->
+      <Transition
+        enter-active-class="transition duration-200 ease-out"
+        enter-from-class="opacity-0 -translate-y-4"
+        enter-to-class="opacity-100 translate-y-0"
+        leave-active-class="transition duration-150 ease-in"
+        leave-from-class="opacity-100 translate-y-0"
+        leave-to-class="opacity-0 -translate-y-4"
+      >
+        <div v-if="isMenuOpen" id="mobile-menu" class="absolute inset-x-0 top-full border-b border-slate-100 bg-white px-4 py-6 shadow-xl md:hidden">
+          <div class="flex flex-col gap-4">
+            <a v-for="link in navLinks" :key="link.to" :href="link.to" class="px-2 py-3 text-lg font-medium text-slate-700 transition-colors hover:text-(--brand-ink)" @click="isMenuOpen = false">
+              {{ link.label }}
+            </a>
+            <UButton v-if="b.phone" :to="`tel:${b.phone}`" block color="teal" size="xl" class="mt-4 rounded-xl font-bold">
+              Call Now
+            </UButton>
+          </div>
         </div>
-      </div>
+      </Transition>
     </header>
 
-    <main id="main-content">
+    <main id="content">
       <!-- Hero Section -->
-      <section class="relative overflow-hidden pt-16 pb-24 lg:pt-24 lg:pb-32 bg-(--brand-soft)/30">
-        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div class="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
-            <div class="lg:col-span-7 space-y-6">
-              <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-(--brand-soft) text-(--brand-ink) text-xs font-semibold tracking-wide uppercase">
-                <UIcon name="i-lucide-shield-check" class="size-4" />
-                <span>Professional {{ bizCategory }}</span>
-              </div>
-              <h1 class="text-4xl sm:text-5xl lg:text-6xl font-bold tracking-tight text-neutral-900 text-balance">
-                {{ bizTitle }}
+      <section class="relative overflow-hidden bg-slate-50 py-20 lg:py-32">
+        <!-- Abstract Background -->
+        <div class="absolute inset-0 -z-10 overflow-hidden">
+          <div class="absolute -top-24 -left-24 size-96 rounded-full bg-teal-50/50 blur-3xl"></div>
+          <div class="absolute -bottom-24 -right-24 size-96 rounded-full bg-blue-50/50 blur-3xl"></div>
+        </div>
+
+        <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+          <div class="grid gap-12 lg:grid-cols-2 lg:items-center">
+            <div class="max-w-2xl">
+              <UBadge color="teal" variant="subtle" size="lg" class="mb-6 rounded-full px-4 py-1.5 font-semibold tracking-wide uppercase">
+                Expert Dental Care
+              </UBadge>
+              <h1 class="text-4xl font-extrabold tracking-tight text-slate-900 sm:text-6xl md:text-7xl lg:text-balance">
+                Dedicated to Your <span class="text-(--brand-ink)">Healthy Smile</span>.
               </h1>
-              <p class="text-lg text-neutral-600 max-w-2xl text-pretty">
-                Providing exceptional dental care and patient-focused treatments in {{ bizCity }}. Experience comfortable, professional dental services tailored to your needs.
+              <p class="mt-6 text-lg leading-8 text-slate-600 sm:text-xl lg:text-pretty">
+                Experience compassionate, professional dentistry with {{ b.title }}. We combine modern technology with gentle care to provide the best oral healthcare in {{ b.city }}.
               </p>
-              <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-4 pt-2">
-                <UButton :to="`tel:${bizPhone}`" color="neutral" variant="solid" class="bg-(--brand) hover:bg-(--brand-dark) text-white font-medium px-6 py-3.5 rounded-xl justify-center shadow-xs">
-                  <UIcon name="i-lucide-calendar" class="size-5 mr-2" />
-                  Schedule Consultation
+              
+              <div class="mt-10 flex flex-wrap gap-4">
+                <UButton v-if="b.phone" :to="`tel:${b.phone}`" size="xl" class="rounded-full bg-(--brand) px-8 font-bold text-white shadow-xl transition-all hover:bg-(--brand-dark) hover:shadow-teal-200/50">
+                  Book an Appointment
                 </UButton>
-                <UButton to="#location" color="neutral" variant="outline" class="border-neutral-300 hover:bg-neutral-50 text-neutral-700 font-medium px-6 py-3.5 rounded-xl justify-center">
-                  <UIcon name="i-lucide-map-pin" class="size-5 mr-2 text-neutral-500" />
-                  Get Directions
+                <UButton to="#services" size="xl" variant="ghost" class="rounded-full px-8 font-bold text-slate-700 hover:bg-slate-100">
+                  Our Services
                 </UButton>
               </div>
-              <div class="pt-6 border-t border-neutral-200/60 flex items-center gap-6 text-sm text-neutral-500">
-                <div class="flex items-center gap-2">
-                  <UIcon name="i-lucide-map-pin" class="size-4 text-(--brand)" />
-                  <span>{{ bizCity }}</span>
+
+              <!-- Social Proof / Trust -->
+              <div class="mt-10 flex items-center gap-6 border-t border-slate-200 pt-10">
+                <div v-if="b.rating > 0" class="flex flex-col">
+                  <span class="text-2xl font-bold text-slate-900">{{ b.rating }}/5</span>
+                  <div class="flex text-amber-400">
+                    <UIcon v-for="i in 5" :key="i" name="i-lucide-star" :class="['size-5', i <= Math.round(b.rating) ? 'fill-current' : 'opacity-30']" />
+                  </div>
+                  <span class="mt-1 text-xs font-medium text-slate-500 uppercase tracking-widest">Google Rating</span>
                 </div>
-                <div class="flex items-center gap-2">
-                  <UIcon name="i-lucide-check-circle-2" class="size-4 text-(--brand)" />
-                  <span>Professional Care</span>
+                <div class="flex flex-col">
+                  <span class="text-2xl font-bold text-slate-900">{{ b.city }}</span>
+                  <span class="mt-1 text-xs font-medium text-slate-500 uppercase tracking-widest">D.H.A Phase 6</span>
+                </div>
+                <div class="flex flex-col border-l border-slate-200 pl-6">
+                  <span class="text-2xl font-bold text-slate-900">Professional</span>
+                  <span class="mt-1 text-xs font-medium text-slate-500 uppercase tracking-widest">Certified Dentist</span>
                 </div>
               </div>
             </div>
-            <div class="lg:col-span-5">
-              <div class="relative rounded-3xl overflow-hidden shadow-xl bg-white border border-neutral-100 p-8">
-                <div class="space-y-6">
-                  <div class="size-16 rounded-2xl bg-(--brand-soft) text-(--brand) flex items-center justify-center">
-                    <UIcon name="i-lucide-stethoscope" class="size-8" />
+
+            <div class="relative hidden lg:block">
+              <div class="aspect-square w-full max-w-lg overflow-hidden rounded-3xl bg-white shadow-2xl ring-1 ring-slate-100">
+                <div v-if="b.thumbnail" class="h-full w-full">
+                  <img :src="b.thumbnail" :alt="b.title" class="h-full w-full object-cover" referrerpolicy="no-referrer" fetchpriority="high">
+                </div>
+                <!-- Editorial Placeholder for Medical -->
+                <div v-else class="flex h-full w-full items-center justify-center bg-linear-to-br from-teal-50 to-white">
+                  <UIcon name="i-lucide-heart-pulse" class="size-48 text-teal-200" />
+                  <div class="absolute inset-0 bg-linear-to-t from-white/40 to-transparent"></div>
+                </div>
+              </div>
+              <!-- Floating Card -->
+              <div class="absolute -right-8 bottom-12 max-w-xs rounded-2xl border border-white bg-white/80 p-6 shadow-2xl backdrop-blur-xl">
+                <div class="flex items-center gap-4">
+                  <div class="flex size-12 items-center justify-center rounded-full bg-teal-100 text-teal-600">
+                    <UIcon name="i-lucide-calendar-days" class="size-6" />
                   </div>
                   <div>
-                    <h3 class="text-xl font-bold text-neutral-900">Patient-First Practice</h3>
-                    <p class="text-sm text-neutral-600 mt-2">
-                      Dedicated to maintaining your oral health with state-of-the-art techniques in a welcoming environment.
-                    </p>
-                  </div>
-                  <div class="space-y-3 pt-4 border-t border-neutral-100 text-sm">
-                    <div class="flex items-center justify-between">
-                      <span class="text-neutral-500">Location</span>
-                      <span class="font-medium text-neutral-900 text-right truncate max-w-[200px]">{{ bizCity }}</span>
-                    </div>
-                    <div class="flex items-center justify-between">
-                      <span class="text-neutral-500">Direct Contact</span>
-                      <span class="font-medium text-neutral-900">{{ bizPhone }}</span>
-                    </div>
+                    <p class="text-sm font-bold text-slate-900">Modern Facilities</p>
+                    <p class="text-xs text-slate-500">Advanced dental technology at {{ b.city }}</p>
                   </div>
                 </div>
               </div>
@@ -290,91 +324,74 @@ const mapExternalUrl = computed(() => {
       </section>
 
       <!-- Highlights Section -->
-      <section class="border-y border-neutral-100 bg-white py-12">
-        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div class="grid grid-cols-2 md:grid-cols-4 gap-8">
-            <div class="space-y-1">
-              <p class="text-xs font-semibold uppercase tracking-wider text-neutral-400">Specialty</p>
-              <p class="text-lg font-bold text-neutral-900">{{ bizCategory }}</p>
+      <section class="border-y border-slate-100 bg-white py-12">
+        <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+          <div class="grid grid-cols-2 gap-8 md:grid-cols-4">
+            <div class="text-center">
+              <p class="text-sm font-medium text-slate-500 uppercase tracking-widest">Specialization</p>
+              <p class="mt-2 text-xl font-bold text-slate-900">{{ b.category }}</p>
             </div>
-            <div class="space-y-1">
-              <p class="text-xs font-semibold uppercase tracking-wider text-neutral-400">Area</p>
-              <p class="text-lg font-bold text-neutral-900">{{ bizCity }}</p>
+            <div class="text-center">
+              <p class="text-sm font-medium text-slate-500 uppercase tracking-widest">Location</p>
+              <p class="mt-2 text-xl font-bold text-slate-900">{{ b.city }}, PK</p>
             </div>
-            <div class="space-y-1">
-              <p class="text-xs font-semibold uppercase tracking-wider text-neutral-400">Direct Phone</p>
-              <p class="text-lg font-bold text-neutral-900">{{ bizPhone }}</p>
+            <div class="text-center">
+              <p class="text-sm font-medium text-slate-500 uppercase tracking-widest">Today</p>
+              <p class="mt-2 text-xl font-bold text-(--brand-ink)">Open for Consult</p>
             </div>
-            <div class="space-y-1">
-              <p class="text-xs font-semibold uppercase tracking-wider text-neutral-400">Practice Status</p>
-              <p class="text-lg font-bold text-teal-600 flex items-center gap-1.5">
-                <span class="size-2 rounded-full bg-teal-500 inline-block"></span>
-                Active Practice
-              </p>
+            <div class="text-center">
+              <p class="text-sm font-medium text-slate-500 uppercase tracking-widest">Experience</p>
+              <p class="mt-2 text-xl font-bold text-slate-900">Premium Care</p>
             </div>
           </div>
         </div>
       </section>
 
       <!-- About Section -->
-      <section id="about" class="py-20 lg:py-28 bg-white">
-        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div class="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
-            <div class="lg:col-span-6 space-y-6">
-              <span class="text-xs font-semibold uppercase tracking-wider text-(--brand)">About the Practice</span>
-              <h2 class="text-3xl sm:text-4xl font-bold tracking-tight text-neutral-900">
-                Committed to your dental health and confident smile
+      <section id="about" class="scroll-mt-24 py-24">
+        <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+          <div class="flex flex-col gap-16 lg:flex-row lg:items-center">
+            <div class="lg:w-1/2">
+              <h2 class="text-3xl font-extrabold tracking-tight text-slate-900 sm:text-4xl">
+                Your Health, Our Priority.
               </h2>
-              <p class="text-neutral-600 leading-relaxed">
-                {{ bizTitle }} is a professional {{ bizCategory.toLowerCase() }} practice located in {{ bizAddress }}. Dedicated to providing thorough dental assessments, preventative care, and specialized treatments in a comfortable and hygienic environment.
-              </p>
-              <div class="space-y-3 pt-2">
-                <div class="flex items-start gap-3">
-                  <div class="size-6 rounded-full bg-(--brand-soft) text-(--brand) flex items-center justify-center shrink-0 mt-0.5">
-                    <UIcon name="i-lucide-check" class="size-4" />
+              <div class="mt-8 space-y-6 text-lg leading-relaxed text-slate-600">
+                <p>
+                  Welcome to the dental practice of <strong>{{ b.title }}</strong>. Located in the heart of {{ b.city }}, we provide a clinical environment that prioritizes patient comfort and advanced dental treatments.
+                </p>
+                <p>
+                  Our practice is built on the foundation of trust, professional excellence, and a commitment to oral health. Whether you require a routine check-up or complex dental procedures, our team is dedicated to providing personalized care tailored to your unique needs.
+                </p>
+                <div class="grid gap-4 sm:grid-cols-2">
+                  <div class="flex items-start gap-3">
+                    <UIcon name="i-lucide-check-circle-2" class="mt-1 size-5 shrink-0 text-teal-600" />
+                    <span class="text-sm font-semibold text-slate-900">Modern Sterilization</span>
                   </div>
-                  <span class="text-sm text-neutral-700">Comprehensive dental examinations and diagnostics</span>
-                </div>
-                <div class="flex items-start gap-3">
-                  <div class="size-6 rounded-full bg-(--brand-soft) text-(--brand) flex items-center justify-center shrink-0 mt-0.5">
-                    <UIcon name="i-lucide-check" class="size-4" />
+                  <div class="flex items-start gap-3">
+                    <UIcon name="i-lucide-check-circle-2" class="mt-1 size-5 shrink-0 text-teal-600" />
+                    <span class="text-sm font-semibold text-slate-900">Patient-First Care</span>
                   </div>
-                  <span class="text-sm text-neutral-700">Patient-centered care focused on comfort and long-term oral hygiene</span>
-                </div>
-                <div class="flex items-start gap-3">
-                  <div class="size-6 rounded-full bg-(--brand-soft) text-(--brand) flex items-center justify-center shrink-0 mt-0.5">
-                    <UIcon name="i-lucide-check" class="size-4" />
+                  <div class="flex items-start gap-3">
+                    <UIcon name="i-lucide-check-circle-2" class="mt-1 size-5 shrink-0 text-teal-600" />
+                    <span class="text-sm font-semibold text-slate-900">Flexible Scheduling</span>
                   </div>
-                  <span class="text-sm text-neutral-700">Conveniently situated in the medical district of {{ bizCity }}</span>
+                  <div class="flex items-start gap-3">
+                    <UIcon name="i-lucide-check-circle-2" class="mt-1 size-5 shrink-0 text-teal-600" />
+                    <span class="text-sm font-semibold text-slate-900">Central DHA Location</span>
+                  </div>
                 </div>
               </div>
             </div>
-            <div class="lg:col-span-6">
-              <div class="bg-neutral-50 rounded-3xl p-8 border border-neutral-100 space-y-6">
-                <h3 class="text-xl font-bold text-neutral-900">Quick Practice Overview</h3>
-                <div class="divide-y divide-neutral-200/60 text-sm">
-                  <div class="py-3 flex justify-between items-center">
-                    <span class="text-neutral-500">Practice Name</span>
-                    <span class="font-medium text-neutral-900">{{ bizTitle }}</span>
-                  </div>
-                  <div class="py-3 flex justify-between items-center">
-                    <span class="text-neutral-500">Primary Field</span>
-                    <span class="font-medium text-neutral-900">{{ bizCategory }}</span>
-                  </div>
-                  <div class="py-3 flex justify-between items-center">
-                    <span class="text-neutral-500">Contact Number</span>
-                    <span class="font-medium text-neutral-900">{{ bizPhone }}</span>
-                  </div>
-                  <div class="py-3 flex justify-between items-center">
-                    <span class="text-neutral-500">City / Region</span>
-                    <span class="font-medium text-neutral-900">{{ bizCity }}</span>
-                  </div>
-                </div>
-                <div class="pt-2">
-                  <UButton :to="`tel:${bizPhone}`" color="neutral" variant="solid" class="bg-(--brand) hover:bg-(--brand-dark) text-white font-medium w-full py-3 rounded-xl justify-center">
-                    Call for Appointment
-                  </UButton>
-                </div>
+            <div class="grid shrink-0 gap-6 lg:w-1/2 sm:grid-cols-2">
+              <div class="rounded-2xl bg-(--brand-soft) p-8 text-center shadow-xs">
+                <UIcon name="i-lucide-map-pin" class="mx-auto size-10 text-(--brand-ink)" />
+                <h3 class="mt-4 text-lg font-bold text-slate-900">Local Presence</h3>
+                <p class="mt-2 text-sm text-slate-600">Proudly serving the community of Karachi from our Shahbaz Commercial clinic.</p>
+              </div>
+              <div class="rounded-2xl border border-slate-100 bg-white p-8 text-center shadow-xl">
+                <UIcon name="i-lucide-smile" class="mx-auto size-10 text-teal-600" />
+                <h3 class="mt-4 text-lg font-bold text-slate-900">Gentle Dentistry</h3>
+                <p class="mt-2 text-sm text-slate-600">Minimally invasive techniques designed for your comfort and peace of mind.</p>
               </div>
             </div>
           </div>
@@ -382,241 +399,198 @@ const mapExternalUrl = computed(() => {
       </section>
 
       <!-- Services Section -->
-      <section id="services" class="py-20 lg:py-28 bg-neutral-50 border-t border-neutral-100">
-        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div class="max-w-2xl mx-auto text-center space-y-4 mb-16">
-            <span class="text-xs font-semibold uppercase tracking-wider text-(--brand)">Our Offerings</span>
-            <h2 class="text-3xl sm:text-4xl font-bold tracking-tight text-neutral-900">Professional Dental Services</h2>
-            <p class="text-neutral-600">Expert dental healthcare designed to maintain and improve your oral wellness.</p>
+      <section id="services" class="scroll-mt-24 bg-slate-900 py-24 text-white">
+        <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+          <div class="text-center">
+            <h2 class="text-3xl font-extrabold sm:text-4xl">Our Dental Expertise</h2>
+            <p class="mx-auto mt-4 max-w-2xl text-lg text-slate-400">
+              Comprehensive oral health solutions provided with precision and care.
+            </p>
           </div>
 
-          <div class="grid grid-cols-1 md:grid-cols-3 gap-8">
-            <div class="bg-white rounded-2xl p-8 border border-neutral-100 shadow-xs space-y-4">
-              <div class="size-12 rounded-xl bg-(--brand-soft) text-(--brand) flex items-center justify-center font-bold">
-                <UIcon name="i-lucide-activity" class="size-6" />
+          <div class="mt-20 grid gap-8 sm:grid-cols-2 lg:grid-cols-4">
+            <div v-for="service in services" :key="service.title" class="group relative rounded-3xl bg-white/5 p-8 transition-all hover:bg-white/10 hover:shadow-2xl">
+              <div class="flex size-14 items-center justify-center rounded-2xl bg-teal-500/20 text-teal-400 group-hover:bg-teal-500 group-hover:text-white transition-colors duration-300">
+                <UIcon :name="service.icon" class="size-8" />
               </div>
-              <h3 class="text-lg font-bold text-neutral-900">Preventative Dentistry</h3>
-              <p class="text-sm text-neutral-600 leading-relaxed">
-                Regular examinations, professional cleaning, and diagnostic evaluations to keep your teeth and gums healthy.
-              </p>
+              <h3 class="mt-6 text-xl font-bold">{{ service.title }}</h3>
+              <p class="mt-4 text-slate-400 leading-relaxed">{{ service.desc }}</p>
             </div>
+          </div>
+        </div>
+      </section>
 
-            <div class="bg-white rounded-2xl p-8 border border-neutral-100 shadow-xs space-y-4">
-              <div class="size-12 rounded-xl bg-(--brand-soft) text-(--brand) flex items-center justify-center font-bold">
-                <UIcon name="i-lucide-sparkles" class="size-6" />
-              </div>
-              <h3 class="text-lg font-bold text-neutral-900">Restorative Care</h3>
-              <p class="text-sm text-neutral-600 leading-relaxed">
-                Treatments and procedures designed to restore dental function, aesthetics, and overall oral health.
-              </p>
-            </div>
-
-            <div class="bg-white rounded-2xl p-8 border border-neutral-100 shadow-xs space-y-4">
-              <div class="size-12 rounded-xl bg-(--brand-soft) text-(--brand) flex items-center justify-center font-bold">
-                <UIcon name="i-lucide-heart-pulse" class="size-6" />
-              </div>
-              <h3 class="text-lg font-bold text-neutral-900">Consultation & Advice</h3>
-              <p class="text-sm text-neutral-600 leading-relaxed">
-                Personalized consultations to discuss treatment options, hygiene practices, and preventative care plans.
-              </p>
+      <!-- Gallery Section -->
+      <section v-if="b.images.length >= 3" class="py-24">
+        <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 text-center">
+          <h2 class="text-3xl font-extrabold text-slate-900">Clinical Gallery</h2>
+          <div class="mt-12 grid grid-cols-2 gap-4 md:grid-cols-3">
+            <div v-for="(img, idx) in b.images.slice(0, 6)" :key="idx" class="aspect-square overflow-hidden rounded-2xl shadow-sm">
+              <img :src="img" alt="Dental Practice Gallery" class="h-full w-full object-cover transition-transform duration-500 hover:scale-110" loading="lazy">
             </div>
           </div>
         </div>
       </section>
 
       <!-- Location Section -->
-      <section id="location" class="py-20 lg:py-28 bg-white border-t border-neutral-100">
-        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div class="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
-            <div class="lg:col-span-5 space-y-6">
-              <span class="text-xs font-semibold uppercase tracking-wider text-(--brand)">Visit Our Practice</span>
-              <h2 class="text-3xl sm:text-4xl font-bold tracking-tight text-neutral-900">Conveniently Located</h2>
-              <p class="text-neutral-600 leading-relaxed">
-                Find our dental clinic easily in {{ bizCity }}. We look forward to welcoming you to our practice.
-              </p>
-              
-              <div class="space-y-4 pt-2">
-                <div class="flex items-start gap-3">
-                  <div class="size-6 rounded-full bg-(--brand-soft) text-(--brand) flex items-center justify-center shrink-0 mt-0.5">
-                    <UIcon name="i-lucide-map-pin" class="size-4" />
+      <section id="location" class="scroll-mt-24 py-24 bg-slate-50">
+        <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+          <div class="grid gap-12 lg:grid-cols-2 lg:items-center">
+            <div class="space-y-8">
+              <div>
+                <h2 class="text-3xl font-extrabold text-slate-900">Find Us in Karachi</h2>
+                <p class="mt-4 text-lg text-slate-600">
+                  Visit us at our centrally located clinic in D.H.A Phase 6.
+                </p>
+              </div>
+
+              <div class="space-y-6">
+                <div class="flex items-start gap-4">
+                  <div class="flex size-12 shrink-0 items-center justify-center rounded-xl bg-white text-teal-600 shadow-sm ring-1 ring-slate-100">
+                    <UIcon name="i-lucide-map-pinned" class="size-6" />
                   </div>
                   <div>
-                    <p class="text-xs font-semibold uppercase tracking-wider text-neutral-400">Address</p>
-                    <p class="text-sm font-medium text-neutral-900 mt-0.5">{{ bizAddress }}</p>
+                    <p class="font-bold text-slate-900 uppercase tracking-wide text-sm">Our Address</p>
+                    <p class="mt-1 text-slate-600">{{ b.address }}</p>
                   </div>
                 </div>
 
-                <div class="flex items-start gap-3">
-                  <div class="size-6 rounded-full bg-(--brand-soft) text-(--brand) flex items-center justify-center shrink-0 mt-0.5">
-                    <UIcon name="i-lucide-phone" class="size-4" />
+                <div v-if="b.phone" class="flex items-start gap-4">
+                  <div class="flex size-12 shrink-0 items-center justify-center rounded-xl bg-white text-teal-600 shadow-sm ring-1 ring-slate-100">
+                    <UIcon name="i-lucide-phone-call" class="size-6" />
                   </div>
                   <div>
-                    <p class="text-xs font-semibold uppercase tracking-wider text-neutral-400">Phone</p>
-                    <a :href="`tel:${bizPhone}`" class="text-sm font-medium text-(--brand) hover:underline mt-0.5 block">{{ bizPhone }}</a>
+                    <p class="font-bold text-slate-900 uppercase tracking-wide text-sm">Call Us Directly</p>
+                    <p class="mt-1 text-slate-600">{{ b.phone }}</p>
                   </div>
                 </div>
               </div>
 
-              <div class="pt-4">
-                <UButton :to="mapExternalUrl" target="_blank" rel="noopener noreferrer" color="neutral" variant="outline" class="border-neutral-300 hover:bg-neutral-50 text-neutral-700 font-medium px-6 py-3 rounded-xl">
-                  <UIcon name="i-lucide-external-link" class="size-4 mr-2" />
-                  Open in Google Maps
+              <div class="flex gap-4">
+                <UButton v-if="b.address" :to="`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(b.address)}`" target="_blank" size="lg" color="black" icon="i-lucide-navigation" class="rounded-full px-6">
+                  Get Directions
                 </UButton>
               </div>
             </div>
 
-            <div class="lg:col-span-7">
-              <div class="rounded-3xl overflow-hidden border border-neutral-200/80 shadow-sm h-[400px] bg-neutral-100 relative">
-                <iframe 
-                  :src="mapEmbedUrl" 
-                  width="100%" 
-                  height="100%" 
-                  style="border:0;" 
-                  allowfullscreen="" 
-                  loading="lazy" 
-                  referrerpolicy="no-referrer-when-downgrade"
-                  title="Practice Location Map"
-                  class="w-full h-full"
-                ></iframe>
-              </div>
+            <div class="relative h-[450px] w-full overflow-hidden rounded-3xl shadow-2xl ring-8 ring-white">
+              <iframe
+                v-if="b.address"
+                class="absolute inset-0 h-full w-full grayscale-[0.2]"
+                frameborder="0"
+                scrolling="no"
+                marginheight="0"
+                marginwidth="0"
+                :src="`https://maps.google.com/maps?q=${encodeURIComponent(b.address)}&t=&z=15&ie=UTF8&iwloc=&output=embed`"
+                loading="lazy"
+              ></iframe>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- Contact Section -->
-      <section id="contact" class="py-20 lg:py-28 bg-neutral-50 border-t border-neutral-100">
-        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div class="max-w-2xl mx-auto text-center space-y-4 mb-16">
-            <span class="text-xs font-semibold uppercase tracking-wider text-(--brand)">Get In Touch</span>
-            <h2 class="text-3xl sm:text-4xl font-bold tracking-tight text-neutral-900">Contact Us</h2>
-            <p class="text-neutral-600">Reach out for appointments, inquiries, or dental consultations.</p>
+      <!-- FAQ Section -->
+      <section id="faq" class="scroll-mt-24 py-24">
+        <div class="mx-auto max-w-3xl px-4 sm:px-6 lg:px-8">
+          <div class="text-center">
+            <h2 class="text-3xl font-extrabold text-slate-900">Frequently Asked Questions</h2>
+            <p class="mt-4 text-slate-600">Quick answers to common questions about our dental services.</p>
           </div>
 
-          <div class="grid grid-cols-1 lg:grid-cols-12 gap-12">
-            <!-- Contact info card -->
-            <div class="lg:col-span-5 space-y-6">
-              <div class="bg-white rounded-3xl p-8 border border-neutral-100 shadow-xs space-y-6">
-                <h3 class="text-xl font-bold text-neutral-900">Practice Details</h3>
-                
-                <div class="space-y-4 text-sm">
-                  <div class="flex items-start gap-3">
-                    <UIcon name="i-lucide-building-2" class="size-5 text-(--brand) shrink-0 mt-0.5" />
+          <div class="mt-16 space-y-4">
+            <details v-for="(faq, idx) in faqs" :key="idx" class="group rounded-2xl border border-slate-100 bg-white transition-all hover:border-teal-200">
+              <summary class="flex cursor-pointer list-none items-center justify-between p-6 focus:outline-hidden">
+                <span class="text-lg font-bold text-slate-900">{{ faq.q }}</span>
+                <UIcon name="i-lucide-chevron-down" class="size-5 text-slate-400 transition-transform duration-300 group-open:rotate-180" />
+              </summary>
+              <div class="px-6 pb-6 text-slate-600 leading-relaxed">
+                {{ faq.a }}
+              </div>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <!-- Contact Section -->
+      <section id="contact" class="scroll-mt-24 bg-slate-50 py-24">
+        <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+          <div class="overflow-hidden rounded-3xl bg-white shadow-2xl">
+            <div class="grid lg:grid-cols-2">
+              <!-- Contact Info -->
+              <div class="bg-slate-900 p-8 text-white sm:p-12">
+                <h2 class="text-3xl font-bold">Get in Touch</h2>
+                <p class="mt-4 text-slate-400 text-lg">
+                  Reach out today to discuss your dental health or book your next clinical visit.
+                </p>
+
+                <div class="mt-12 space-y-8">
+                  <div class="flex items-center gap-6">
+                    <div class="flex size-12 items-center justify-center rounded-xl bg-white/10 text-teal-400">
+                      <UIcon name="i-lucide-phone" class="size-6" />
+                    </div>
                     <div>
-                      <p class="font-medium text-neutral-900">{{ bizTitle }}</p>
-                      <p class="text-neutral-500">{{ bizCategory }}</p>
+                      <p class="text-xs font-medium uppercase tracking-widest text-slate-500">Call Now</p>
+                      <p class="text-lg font-bold">{{ b.phone || '+92 300 2338335' }}</p>
                     </div>
                   </div>
-
-                  <div class="flex items-start gap-3">
-                    <UIcon name="i-lucide-map-pin" class="size-5 text-(--brand) shrink-0 mt-0.5" />
-                    <div>
-                      <p class="font-medium text-neutral-900">Address</p>
-                      <p class="text-neutral-500 mt-0.5">{{ bizAddress }}</p>
+                  <div class="flex items-center gap-6">
+                    <div class="flex size-12 items-center justify-center rounded-xl bg-white/10 text-teal-400">
+                      <UIcon name="i-lucide-map-pin" class="size-6" />
                     </div>
-                  </div>
-
-                  <div class="flex items-start gap-3">
-                    <UIcon name="i-lucide-phone" class="size-5 text-(--brand) shrink-0 mt-0.5" />
                     <div>
-                      <p class="font-medium text-neutral-900">Phone</p>
-                      <a :href="`tel:${bizPhone}`" class="text-(--brand) font-medium hover:underline mt-0.5 block">{{ bizPhone }}</a>
+                      <p class="text-xs font-medium uppercase tracking-widest text-slate-500">Location</p>
+                      <p class="text-lg font-bold">{{ b.city }}, PK</p>
                     </div>
                   </div>
                 </div>
 
-                <div class="pt-4 border-t border-neutral-100">
-                  <UButton :to="`tel:${bizPhone}`" color="neutral" variant="solid" class="bg-(--brand) hover:bg-(--brand-dark) text-white font-medium w-full py-3 rounded-xl justify-center">
-                    Call Now
-                  </UButton>
+                <div class="mt-16 rounded-2xl bg-white/5 p-6 border border-white/10">
+                  <p class="text-sm font-medium text-slate-400 italic">
+                    "A beautiful smile starts with a single visit. We look forward to welcoming you to our clinic."
+                  </p>
                 </div>
               </div>
-            </div>
 
-            <!-- Contact form -->
-            <div class="lg:col-span-7">
-              <div class="bg-white rounded-3xl p-8 sm:p-10 border border-neutral-100 shadow-xs">
-                <form @submit.prevent="handleFormSubmit" class="space-y-6">
+              <!-- Contact Form -->
+              <div class="p-8 sm:p-12">
+                <form @submit.prevent="handleContact" class="grid gap-6">
                   <!-- Honeypot -->
                   <div class="hidden" aria-hidden="true">
-                    <label for="website">Website</label>
-                    <input type="text" id="website" v-model="form.website" tabindex="-1" autocomplete="off" />
+                    <input v-model="formData.website" type="text" name="website" tabindex="-1" autocomplete="off">
                   </div>
 
-                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-6">
-                    <div class="space-y-2">
-                      <label for="name" class="block text-sm font-medium text-neutral-700">Your Name <span class="text-red-500">*</span></label>
-                      <input 
-                        type="text" 
-                        id="name" 
-                        v-model="form.name" 
-                        required 
-                        maxlength="100"
-                        autocomplete="name"
-                        class="w-full px-4 py-3 rounded-xl border border-neutral-300 focus:outline-hidden focus:ring-2 focus:ring-(--brand) focus:border-transparent text-sm bg-white text-neutral-900"
-                        placeholder="John Doe"
-                      />
+                  <div class="grid gap-6 sm:grid-cols-2">
+                    <div class="flex flex-col gap-2">
+                      <label for="name" class="text-sm font-bold text-slate-700">Full Name</label>
+                      <input id="name" v-model="formData.name" type="text" required maxlength="100" class="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 shadow-xs ring-teal-500 transition-all focus:border-transparent focus:ring-2 focus:outline-hidden" placeholder="Your Name">
                     </div>
-                    <div class="space-y-2">
-                      <label for="email" class="block text-sm font-medium text-neutral-700">Email Address <span class="text-red-500">*</span></label>
-                      <input 
-                        type="email" 
-                        id="email" 
-                        v-model="form.email" 
-                        required 
-                        maxlength="254"
-                        autocomplete="email"
-                        class="w-full px-4 py-3 rounded-xl border border-neutral-300 focus:outline-hidden focus:ring-2 focus:ring-(--brand) focus:border-transparent text-sm bg-white text-neutral-900"
-                        placeholder="john@example.com"
-                      />
+                    <div class="flex flex-col gap-2">
+                      <label for="email" class="text-sm font-bold text-slate-700">Email Address</label>
+                      <input id="email" v-model="formData.email" type="email" required maxlength="254" class="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 shadow-xs ring-teal-500 transition-all focus:border-transparent focus:ring-2 focus:outline-hidden" placeholder="email@example.com">
                     </div>
                   </div>
 
-                  <div class="space-y-2">
-                    <label for="phone" class="block text-sm font-medium text-neutral-700">Phone Number (Optional)</label>
-                    <input 
-                      type="tel" 
-                      id="phone" 
-                      v-model="form.phone" 
-                      maxlength="30"
-                      autocomplete="tel"
-                      class="w-full px-4 py-3 rounded-xl border border-neutral-300 focus:outline-hidden focus:ring-2 focus:ring-(--brand) focus:border-transparent text-sm bg-white text-neutral-900"
-                      placeholder="+92 300 0000000"
-                    />
+                  <div class="flex flex-col gap-2">
+                    <label for="phone" class="text-sm font-bold text-slate-700">Phone Number (Optional)</label>
+                    <input id="phone" v-model="formData.phone" type="tel" maxlength="30" class="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 shadow-xs ring-teal-500 transition-all focus:border-transparent focus:ring-2 focus:outline-hidden" placeholder="+92 ...">
                   </div>
 
-                  <div class="space-y-2">
-                    <label for="message" class="block text-sm font-medium text-neutral-700">Message / Inquiry <span class="text-red-500">*</span></label>
-                    <textarea 
-                      id="message" 
-                      v-model="form.message" 
-                      required 
-                      rows="4" 
-                      maxlength="2000"
-                      class="w-full px-4 py-3 rounded-xl border border-neutral-300 focus:outline-hidden focus:ring-2 focus:ring-(--brand) focus:border-transparent text-sm bg-white text-neutral-900 resize-y"
-                      placeholder="Please let us know how we can assist you..."
-                    ></textarea>
+                  <div class="flex flex-col gap-2">
+                    <label for="message" class="text-sm font-bold text-slate-700">How can we help?</label>
+                    <textarea id="message" v-model="formData.message" required rows="4" maxlength="2000" class="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 shadow-xs ring-teal-500 transition-all focus:border-transparent focus:ring-2 focus:outline-hidden" placeholder="Tell us about your dental needs..."></textarea>
                   </div>
 
-                  <div v-if="formStatus === 'success'" class="p-4 rounded-xl bg-teal-50 text-teal-800 text-sm" aria-live="polite">
-                    {{ formMessage }}
-                  </div>
-                  <div v-if="formStatus === 'error'" class="p-4 rounded-xl bg-red-50 text-red-800 text-sm" aria-live="polite">
-                    {{ formMessage }}
-                  </div>
-
-                  <div class="space-y-3">
-                    <button 
-                      type="submit" 
-                      :disabled="formStatus === 'sending'"
-                      class="w-full py-3.5 px-6 rounded-xl bg-(--brand) hover:bg-(--brand-dark) text-white font-medium transition-colors shadow-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-                    >
-                      <UIcon name="i-lucide-send" class="size-4" />
-                      <span>Send Message</span>
-                    </button>
-                    <p class="text-xs text-neutral-500 text-center">
-                      This form opens your email app with your message ready to send.
+                  <div class="mt-2">
+                    <p class="text-xs text-slate-500 mb-4">
+                      Note: Submitting this form opens your local email application with a message prepared for {{ b.title }}.
                     </p>
+                    <UButton type="submit" size="xl" block color="teal" :loading="formStatus === 'sending'" class="rounded-xl py-4 font-bold uppercase tracking-wider">
+                      {{ formStatus === 'sending' ? 'Opening Email app...' : 'Send Message' }}
+                    </UButton>
+                  </div>
+
+                  <div v-if="formStatus === 'success'" class="rounded-xl bg-teal-50 p-4 text-sm font-medium text-teal-700" aria-live="polite">
+                    Thank you! Your email application should have opened. If not, please reach us directly at {{ b.phone }}.
                   </div>
                 </form>
               </div>
@@ -627,59 +601,93 @@ const mapExternalUrl = computed(() => {
     </main>
 
     <!-- Footer -->
-    <footer class="bg-neutral-900 text-neutral-400 py-16">
-      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-12">
-        <div class="grid grid-cols-1 md:grid-cols-4 gap-8">
-          <div class="space-y-4 md:col-span-2">
-            <h3 class="text-white font-semibold text-lg flex items-center gap-2">
-              <span class="size-7 rounded-lg bg-(--brand) text-white flex items-center justify-center text-sm font-bold">
-                {{ bizTitle.charAt(0) }}
-              </span>
-              <span>{{ bizTitle }}</span>
-            </h3>
-            <p class="text-sm text-neutral-400 max-w-sm">
-              Professional {{ bizCategory.toLowerCase() }} services in {{ bizCity }}. Dedicated to patient care and oral health excellence.
+    <footer class="bg-white border-t border-slate-100 py-16">
+      <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+        <div class="grid gap-12 md:grid-cols-2 lg:grid-cols-4">
+          <div class="space-y-6">
+            <div class="flex items-center gap-2">
+              <div class="flex size-8 items-center justify-center rounded bg-(--brand) text-white">
+                <UIcon name="i-lucide-stethoscopes" class="size-5" />
+              </div>
+              <span class="text-lg font-bold text-slate-900">{{ b.title }}</span>
+            </div>
+            <p class="text-sm leading-relaxed text-slate-500">
+              Professional dental services in {{ b.city }}. Providing gentle and expert oral care for the community.
             </p>
           </div>
 
-          <div class="space-y-4">
-            <h4 class="text-white text-sm font-semibold tracking-wider uppercase">Quick Links</h4>
-            <ul class="space-y-2 text-sm">
-              <li><a href="#about" class="hover:text-white transition-colors">About</a></li>
-              <li><a href="#services" class="hover:text-white transition-colors">Services</a></li>
-              <li><a href="#location" class="hover:text-white transition-colors">Location</a></li>
-              <li><a href="#contact" class="hover:text-white transition-colors">Contact</a></li>
+          <div>
+            <h3 class="font-bold text-slate-900">Quick Links</h3>
+            <ul class="mt-6 space-y-4">
+              <li v-for="link in navLinks" :key="link.to">
+                <a :href="link.to" class="text-sm text-slate-500 transition-colors hover:text-(--brand-ink)">{{ link.label }}</a>
+              </li>
             </ul>
           </div>
 
-          <div class="space-y-4">
-            <h4 class="text-white text-sm font-semibold tracking-wider uppercase">Contact Information</h4>
-            <ul class="space-y-2 text-sm">
-              <li v-if="bizPhone">
-                <a :href="`tel:${bizPhone}`" class="hover:text-white transition-colors">{{ bizPhone }}</a>
+          <div>
+            <h3 class="font-bold text-slate-900">Contact</h3>
+            <ul class="mt-6 space-y-4 text-sm text-slate-500">
+              <li class="flex items-start gap-3">
+                <UIcon name="i-lucide-map-pin" class="size-5 shrink-0 text-slate-400" />
+                <span>{{ b.address }}</span>
               </li>
-              <li>{{ bizCity }}</li>
+              <li v-if="b.phone" class="flex items-center gap-3">
+                <UIcon name="i-lucide-phone" class="size-5 shrink-0 text-slate-400" />
+                <span>{{ b.phone }}</span>
+              </li>
             </ul>
+          </div>
+
+          <div>
+            <h3 class="font-bold text-slate-900">Hours</h3>
+            <p class="mt-6 text-sm text-slate-500 leading-relaxed">
+              Mon – Sat: Call for Appointment<br>
+              Sun: Closed
+            </p>
+            <p class="mt-4 text-xs font-semibold text-(--brand-ink) uppercase tracking-widest">
+              Available for Consultations
+            </p>
           </div>
         </div>
 
-        <div class="pt-8 border-t border-neutral-800 flex flex-col sm:flex-row items-center justify-between text-xs">
-          <p>&copy; {{ currentYear }} {{ bizTitle }}. All rights reserved.</p>
-          <p class="mt-4 sm:mt-0">Professional {{ bizCategory }} Practice</p>
+        <div class="mt-16 border-t border-slate-100 pt-8 text-center text-sm text-slate-400">
+          <p>&copy; {{ currentYear }} {{ b.title }}. All rights reserved. | Professional Dentist in {{ b.city }}</p>
         </div>
       </div>
     </footer>
 
     <!-- Mobile Sticky Action Bar -->
-    <div class="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-neutral-200 p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] flex items-center gap-3">
-      <UButton :to="`tel:${bizPhone}`" color="neutral" variant="outline" class="flex-1 justify-center border-neutral-300 text-neutral-800 font-medium py-2.5 rounded-xl text-sm">
-        <UIcon name="i-lucide-phone" class="size-4 mr-2 text-(--brand)" />
-        Call Us
-      </UButton>
-      <UButton :to="`tel:${bizPhone}`" color="neutral" variant="solid" class="flex-1 justify-center bg-(--brand) hover:bg-(--brand-dark) text-white font-medium py-2.5 rounded-xl text-sm">
-        <UIcon name="i-lucide-calendar" class="size-4 mr-2" />
-        Book Now
-      </UButton>
+    <div v-if="b.phone" class="fixed bottom-0 left-0 right-0 z-50 border-t border-slate-100 bg-white/95 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] backdrop-blur-md md:hidden">
+      <div class="mx-auto flex gap-3 max-w-lg">
+        <UButton :to="`tel:${b.phone}`" block color="teal" size="xl" class="flex-1 rounded-xl font-bold shadow-lg" icon="i-lucide-phone">
+          Call Now
+        </UButton>
+        <UButton v-if="b.address" :to="`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(b.address)}`" target="_blank" variant="solid" color="black" size="xl" class="flex-1 rounded-xl font-bold shadow-lg" icon="i-lucide-map">
+          Directions
+        </UButton>
+      </div>
     </div>
   </div>
 </template>
+
+<style>
+/* Custom Brand Properties */
+:root {
+  --brand: #0d9488;
+  --brand-dark: #0f766e;
+  --brand-soft: #f0fdfa;
+  --brand-ink: #115e59;
+}
+
+/* Custom transitions for smoother UI */
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.3s ease;
+}
+
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}
+</style>
